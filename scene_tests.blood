@@ -1,0 +1,116 @@
+namespace rush
+
+priv const IDLE: Input = Input { move_by: Vec2 { x: 0.0, y: 0.0 }, dash: false }
+
+priv fn count(run: Run, fluid: Fluid) -> u64 {
+    let n: u64 = 0
+    for d in run.scene.drops { if d.fluid == fluid { n += 1 } }
+    n
+}
+
+priv fn lone_virus(x: f32) -> Vec<Virus> {
+    [Virus { id: 1000, kind: .Common, at: Vec2 { x, y: 50.0 }, health: 1, heading: Vec2 { x: 1.0, y: 0.0 }, beats_to_split: 100, struck_by: 0 }]
+}
+
+test "scenery never changes the game" (seed: u64) {
+    let run = Run.new(seed)
+    let alone = Game.new(seed)
+    for _ in 0..30 { run.tell() }
+    for t in 0..300u32 {
+        let input = Input { move_by: Vec2 { x: 1.0, y: 0.5 }, dash: t % 30 == 0 }
+        run.step(input)
+        run.tell()
+        alone.step(input)
+    }
+    assert run.game == alone
+}
+
+test "red cells keep flowing through the vein" (seed: u64) {
+    let run = Run.new(seed)
+    for _ in 0..300 { run.step(IDLE) }
+    assert run.scene.cells.len() == RED_CELLS
+    for c in run.scene.cells {
+        assert c.at.x >= -OFFSTAGE && c.at.x <= VEIN.x + OFFSTAGE + 5.0
+        assert c.at.y >= 0.0 && c.at.y <= VEIN.y
+    }
+}
+
+test "a dash sprays serum and a kill throws droplets, and all of it fades" {
+    let run = Run.new(1)
+    run.game.viruses = lone_virus(44.0)
+    run.step(Input { move_by: Vec2 { x: 1.0, y: 0.0 }, dash: true })
+    assert run.game.killed.len() == 1
+    assert (count(run, .Ichor), count(run, .Blood), count(run, .GoldSerum)) == (16, 7, 3)
+    assert run.scene.antibodies.len() >= 8
+    run.step(IDLE)
+    assert run.game.killed.len() == 0
+    for _ in 0..110 { drift_on(mut run.scene, 0.1, Vec2 { x: 0.0, y: 0.0 }, 0.0) }
+    assert run.scene.drops.len() == 0
+    assert run.scene.antibodies.len() == 0
+}
+
+test "being hurt bleeds once" {
+    let run = Run.new(1)
+    run.game.viruses = lone_virus(42.0)
+    run.step(IDLE)
+    assert (count(run, .Blood), count(run, .Ichor), run.scene.antibodies.len()) == (24, 10, 8)
+    run.step(IDLE)
+    assert (count(run, .Blood), count(run, .Ichor), run.scene.antibodies.len()) == (24, 10, 8)
+}
+
+test "droplets are limited" {
+    let scene = Scene.new(1)
+    let still = Vec2 { x: 0.0, y: 0.0 }
+    burst(mut scene, still, still, .Blood, 1000)
+    jet(mut scene, still, still, .Serum)
+    assert scene.drops.len() == MOST_DROPS
+}
+
+test "the syringe leaves the player where the game starts" {
+    let run = Run.new(1)
+    assert tip(0).y < 0.0
+    let deepest = tip(0).y
+    for _ in 0..OPENING_TICKS {
+        run.tell()
+        deepest = std.f32.max(deepest, tip(run.opening).y)
+        if run.opening == 100 { assert count(run, .Serum) > 0 }
+    }
+    assert deepest > 20.0
+    assert tip(run.opening).y < 0.0
+    assert arrival(run.opening) == run.game.player.at
+    assert run.game.tick == 0
+}
+
+test "stepping the game skips the opening" {
+    let run = Run.new(1)
+    run.tell()
+    run.step(IDLE)
+    assert through(run.opening) == 1.0
+    assert run.game.tick == 1
+}
+
+test "a lost run corrupts every cell, nearest the viruses first, and bleeds no more" {
+    let run = Run.new(1)
+    run.game.viruses = lone_virus(42.0)
+    run.game.player.lives = 1
+    run.step(IDLE)
+    assert run.game.outcome == .Wounded
+    for _ in 0..60 { run.tell() }
+    for c in run.scene.cells { assert (c.sick > 0.0) == (c.reach < 30.0) }
+    assert run.scene.drops.len() <= 34
+    for _ in 60..ENDING_TICKS { run.tell() }
+    for c in run.scene.cells { if c.reach < 100.0 { assert c.sick == 1.0 } }
+}
+
+test "a won run dissolves every virus and leaves the cells healthy" {
+    let run = Run.new(1)
+    run.game.outcome = .Won
+    let left = run.game.viruses.len()
+    assert dissolved(0, left) == 0
+    for _ in 0..100 { run.tell() }
+    assert count(run, .Ichor) > 0
+    assert run.scene.antibodies.len() > 0
+    for _ in 100..ENDING_TICKS { run.tell() }
+    assert dissolved(run.ending, left) == left
+    for c in run.scene.cells { assert c.sick == 0.0 }
+}

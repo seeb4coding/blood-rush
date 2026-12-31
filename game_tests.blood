@@ -1,0 +1,304 @@
+namespace rush
+
+priv const STILL: Input = Input { move_by: Vec2 { x: 0.0, y: 0.0 }, dash: false }
+priv const DASH: Input = Input { move_by: Vec2 { x: 1.0, y: 0.0 }, dash: true }
+
+priv fn virus_at(x: f32, y: f32) -> Virus {
+    Virus { id: 1000, kind: .Common, at: Vec2 { x, y }, health: 1, heading: Vec2 { x: 1.0, y: 0.0 }, beats_to_split: 100, struck_by: 0 }
+}
+
+/// A run with only these viruses, partway between beats so that a dash is off the beat.
+priv fn staged(move viruses: Vec<Virus>) -> Game {
+    let game = Game.new(1)
+    game.viruses = move viruses
+    game.beat = 0.5
+    game
+}
+
+priv fn run_dash(mut game: Game) {
+    game.step(DASH)
+    while game.player.dash_left > 0 { game.step(STILL) }
+}
+
+priv fn random_input(mut random: std.Tape) -> Input {
+    let x = random.pick(5).to_f32() - 2.0
+    let y = random.pick(5).to_f32() - 2.0
+    Input { move_by: Vec2 { x, y }, dash: random.pick(10) == 0 }
+}
+
+/// Plays like a person with decent aim: heads for the nearest virus and dashes when lined up.
+/// `patient` waits for the beat; otherwise it dashes at once.
+priv fn hunt(game: Game, patient: bool) -> Input {
+    let me = game.player.at
+    let best: f32 = 1000000.0
+    let aim = Vec2 { x: 0.0, y: 0.0 }
+    for v in game.viruses {
+        let gap = Vec2 { x: v.at.x - me.x, y: v.at.y - me.y }
+        let square = gap.x * gap.x + gap.y * gap.y
+        if square < best {
+            best = square
+            aim = gap
+        }
+    }
+    let near = best < 625.0
+    let ready = !patient || game.is_on_beat()
+    // Back off while too close to wait safely.
+    let retreat = best < 196.0 && !ready
+    let move_by = if retreat { Vec2 { x: -aim.x, y: -aim.y } } else { aim }
+    Input { move_by, dash: near && ready }
+}
+
+priv fn finish_hunting(seed: u64, patient: bool) -> Game {
+    let game = Game.new(seed)
+    while game.outcome == .Playing { game.step(hunt(game, patient)) }
+    game
+}
+
+test "the same seed and input give the same run" (seed: u64, mut random: std.Tape) {
+    let first = Game.new(seed)
+    let second = Game.new(seed)
+    for _ in 0..300 {
+        let input = random_input(mut random)
+        first.step(input)
+        second.step(input)
+    }
+    assert first == second
+    assert Game.new(seed) != Game.new(seed + 1)
+}
+
+test "everything stays inside the vein" (seed: u64, mut random: std.Tape) {
+    let game = Game.new(seed)
+    for _ in 0..600 {
+        game.step(random_input(mut random))
+        let me = game.player.at
+        assert me.x >= PLAYER_RADIUS && me.x <= VEIN.x - PLAYER_RADIUS
+        assert me.y >= PLAYER_RADIUS && me.y <= VEIN.y - PLAYER_RADIUS
+        for v in game.viruses {
+            assert v.at.x >= VIRUS_RADIUS && v.at.x <= VEIN.x - VIRUS_RADIUS
+            assert v.at.y >= VIRUS_RADIUS && v.at.y <= VEIN.y - VIRUS_RADIUS
+        }
+    }
+}
+
+test "pushing harder than full is no faster" {
+    let normal = staged([])
+    let hard = staged([])
+    normal.step(Input { move_by: Vec2 { x: 1.0, y: 0.0 }, dash: false })
+    hard.step(Input { move_by: Vec2 { x: 50.0, y: 0.0 }, dash: false })
+    assert normal.player.at == hard.player.at
+}
+
+test "a dash kills what it passes through and scores" {
+    let game = staged([virus_at(50.0, 50.0), virus_at(150.0, 90.0)])
+    run_dash(mut game)
+    assert game.viruses.len() == 1
+    assert game.score == 10
+    assert game.player.lives == STARTING_LIVES
+}
+
+test "a dash on the beat goes further and builds a combo" {
+    let off = staged([virus_at(50.0, 50.0)])
+    let on = staged([virus_at(50.0, 50.0)])
+    on.beat = 0.0
+    run_dash(mut off)
+    run_dash(mut on)
+    assert on.player.at.x > off.player.at.x
+    assert on.combo == 1
+    assert off.combo == 0
+}
+
+test "a combo multiplies the score, and a dash off the beat ends it" {
+    let game = staged([virus_at(50.0, 50.0)])
+    game.beat = 0.0
+    game.combo = 4
+    run_dash(mut game)
+    assert game.score == 50
+    assert game.combo == 5
+    for _ in 0..DASH_REST_TICKS { game.step(STILL) }
+    game.beat = 0.5
+    game.step(DASH)
+    assert game.player.dash_left > 0
+    assert game.combo == 0
+}
+
+test "a second dash has to wait" {
+    let game = staged([])
+    run_dash(mut game)
+    game.step(DASH)
+    assert game.player.dash_left == 0
+}
+
+test "touching a virus costs one life, then you are safe for a moment" {
+    let game = staged([virus_at(40.0, 50.0)])
+    game.combo = 3
+    game.step(STILL)
+    assert game.player.lives == STARTING_LIVES - 1
+    assert game.combo == 0
+    game.step(STILL)
+    assert game.player.lives == STARTING_LIVES - 1
+}
+
+test "losing the last life ends the run" {
+    let game = staged([virus_at(40.0, 50.0)])
+    game.player.lives = 1
+    game.step(STILL)
+    assert game.outcome == .Wounded
+    let over = game.clone()
+    game.step(DASH)
+    assert game == over
+}
+
+test "a ripe virus splits in two on the beat" {
+    let game = staged([virus_at(150.0, 90.0)])
+    game.viruses[0].beats_to_split = 1
+    game.beat = 0.999
+    game.step(STILL)
+    assert game.viruses.len() == 2
+}
+
+test "infection speeds up the heart" {
+    let calm = staged([])
+    let sick = staged([virus_at(150.0, 10.0), virus_at(150.0, 90.0)])
+    assert sick.beats_per_minute() > calm.beats_per_minute()
+}
+
+test "too many viruses end the run" {
+    let game = staged(Vec.filled(INFECTION_LIMIT, virus_at(150.0, 90.0)))
+    game.step(STILL)
+    assert game.outcome == .Infected
+}
+
+test "lasting the whole run wins it" {
+    let game = staged([])
+    game.tick = RUN_TICKS - 1
+    game.step(STILL)
+    assert game.outcome == .Won
+}
+
+test "doing nothing always loses" (seed: u64) {
+    let game = Game.new(seed)
+    while game.outcome == .Playing { game.step(STILL) }
+    assert game.outcome != .Won
+}
+
+test "the score multiplier stops growing" {
+    let game = staged([virus_at(50.0, 50.0)])
+    game.beat = 0.0
+    game.combo = 500
+    run_dash(mut game)
+    assert game.score == 100
+}
+
+test "waves grow as the run goes on" {
+    let early = staged([])
+    let late = staged([])
+    late.tick = 3 * TICKS_PER_WAVE_GROWTH
+    early.beats = 1
+    late.beats = 1
+    early.beat = 0.999
+    late.beat = 0.999
+    early.step(STILL)
+    late.step(STILL)
+    assert early.viruses.len() == 1
+    assert late.viruses.len() == 4
+}
+
+test "dashing to the beat outscores mashing" (seed: u64) {
+    assert finish_hunting(seed, true).score > finish_hunting(seed, false).score
+}
+
+priv fn virus_of(kind: Kind, x: f32, y: f32) -> Virus {
+    Virus { kind, health: if kind == .Boss { BOSS_HEALTH } else { 1 }, ..virus_at(x, y) }
+}
+
+test "armour stops a dash off the beat but not one on it" {
+    let off = staged([virus_of(.Armoured, 50.0, 50.0)])
+    off.step(DASH)
+    for _ in 0..3 { off.step(STILL) }
+    assert (off.viruses.len(), off.tally.glances, off.score) == (1, 1, 0)
+    let on = staged([virus_of(.Armoured, 50.0, 50.0)])
+    on.beat = 0.0
+    run_dash(mut on)
+    assert (on.viruses.len(), on.tally.kills) == (0, 1)
+}
+
+test "one dash strikes the boss once, and harder on the beat" {
+    let off = staged([virus_of(.Boss, 60.0, 50.0)])
+    let on = off.clone()
+    on.beat = 0.0
+    run_dash(mut off)
+    run_dash(mut on)
+    assert off.viruses[0].health == BOSS_HEALTH - BLOW
+    assert on.viruses[0].health == BOSS_HEALTH - BEAT_BLOW
+    assert (on.combo, on.score, on.tally.bosses) == (1, 10, 0)
+}
+
+test "killing the boss earns its bounty" {
+    let game = staged([virus_of(.Boss, 60.0, 50.0)])
+    game.viruses[0].health = 1
+    run_dash(mut game)
+    assert game.viruses.len() == 0
+    assert (game.score, game.tally.bosses, game.tally.kills) == (510, 1, 0)
+}
+
+test "every fifth combo pulses, killing what is near and sparing what is far" {
+    let near = virus_of(.Armoured, 50.0, 75.0)
+    let game = staged([virus_at(46.0, 50.0), near, virus_of(.Boss, 50.0, 20.0), virus_at(150.0, 90.0)])
+    game.beat = 0.0
+    game.combo = PULSE_EVERY - 1
+    game.step(DASH)
+    assert (game.tally.pulses, game.tally.kills, game.combo) == (1, 2, 5)
+    assert game.viruses.len() == 2
+    assert game.viruses[0].health == BOSS_HEALTH - BEAT_BLOW
+    // It fires once, though the dash goes on.
+    while game.player.dash_left > 0 { game.step(STILL) }
+    assert game.tally.pulses == 1
+}
+
+test "a hunter comes straight for the player and never splits" {
+    let game = staged([virus_of(.Hunter, 100.0, 50.0)])
+    game.viruses[0].beats_to_split = 1
+    game.beat = 0.999
+    game.step(STILL)
+    assert game.viruses.len() == 1
+    assert game.viruses[0].at.x < 100.0
+    assert game.viruses[0].at.y == 50.0
+}
+
+test "the boss comes once for the end of a run, and lets out viruses" {
+    let game = staged([])
+    game.tick = BOSS_AT - 1
+    game.step(STILL)
+    assert game.viruses.len() == 1
+    assert game.viruses[0].kind == .Boss
+    game.viruses[0].beats_to_split = 1
+    game.beats = 0
+    game.beat = 0.999
+    game.step(STILL)
+    assert game.viruses.len() == 2
+    assert game.viruses[1].kind == .Common
+}
+
+test "an endless run outlasts the clock, and its boss returns only once dead" {
+    let game = Game.endless(1)
+    game.viruses = []
+    game.beat = 0.1
+    game.tick = RUN_TICKS - 1
+    game.step(STILL)
+    assert game.outcome == .Playing
+    game.tick = 2 * BOSS_EVERY - 1
+    game.step(STILL)
+    assert game.viruses.len() == 1
+    game.tick = 3 * BOSS_EVERY - 1
+    game.step(STILL)
+    assert game.viruses.len() == 1
+}
+
+test "every virus has its own id, and the tally adds up" (seed: u64) {
+    let game = finish_hunting(seed, true)
+    for i in 1..game.viruses.len() { assert game.viruses[i].id > game.viruses[i - 1].id }
+    let t = game.tally
+    assert t.best_combo <= t.beat_dashes && t.beat_dashes <= t.dashes
+    assert t.pulses <= t.beat_dashes / PULSE_EVERY
+    assert game.score >= t.kills.to_u64() * KILL_SCORE + t.bosses.to_u64() * BOSS_SCORE
+}

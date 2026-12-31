@@ -1,0 +1,89 @@
+/// The exported functions themselves are checked by `tests/web.test.mjs`, on the built module.
+namespace rush
+
+/// FNV-1a over the bits of each number, which `tests/web.test.mjs` repeats in JavaScript.
+@overflow(wrap)
+priv fn fold(h0: u32, numbers: Vec<f32>) -> u32 {
+    let h = h0
+    for n in numbers { h = (h ^ n.to_bits()) * 0x01000193 }
+    h
+}
+
+/// Plays a fixed pattern of moves and dashes. Folds in every tick's view, and separately every
+/// 20th tick's scenery.
+priv fn scripted_run(seed: u64) -> (u32, u32) {
+    let run = Run.new(seed)
+    let h: u32 = 0x811c9dc5
+    let around: u32 = 0x811c9dc5
+    for t in 0..1200u32 {
+        let x = (t / 40 % 3).to_f32() - 1.0
+        let y = (t / 25 % 3).to_f32() - 1.0
+        run.step(Input { move_by: Vec2 { x, y }, dash: t % 27 == 0 })
+        h = fold(h, view(run.game))
+        if t % 20 == 0 { around = fold(around, scenery(run)) }
+    }
+    (h, around)
+}
+
+test "a view lists the header, then each virus" {
+    let game = Game.new(3)
+    let seen = view(game)
+    assert seen.len() == VIEW_HEADER + game.viruses.len() * NUMBERS_PER_VIRUS
+    assert seen[8] == game.player.at.x
+    assert seen[15] == game.viruses.len().to_f32()
+    assert seen[VIEW_HEADER] == game.viruses[0].at.x
+}
+
+// The web build must play these runs identically: `tests/web.test.mjs` checks the same numbers.
+// One run to a test, as three together pass the interpreter's limit on steps.
+test "scripted run 1 plays out the same everywhere" {
+    assert scripted_run(1) == (363503766, 1357776442)
+}
+
+test "scripted run 2 plays out the same everywhere" {
+    assert scripted_run(2) == (2772073253, 3179650849)
+}
+
+test "scripted run 3 plays out the same everywhere" {
+    assert scripted_run(3) == (1623638183, 206985052)
+}
+
+/// Folds in the scenery of a whole opening, or of a whole ending from the outcome given.
+priv fn scripted_story(outcome: Outcome) -> u32 {
+    let run = Run.new(1)
+    run.game.outcome = outcome
+    let h: u32 = 0x811c9dc5
+    for t in 0..ENDING_TICKS {
+        run.tell()
+        if t % 20 == 0 { h = fold(h, scenery(run)) }
+    }
+    h
+}
+
+test "scripted stories play out the same everywhere" {
+    assert [scripted_story(.Playing), scripted_story(.Won), scripted_story(.Wounded)] == [3979410209, 3927688794, 1195910064]
+}
+
+test "the page has room for the longest scenery" {
+    let run = Run.new(1)
+    let still = Vec2 { x: 0.0, y: 0.0 }
+    burst(mut run.scene, still, still, .Blood, 1000)
+    shed(mut run.scene, still, false, 1000)
+    // BUFFER_NUMBERS in `site/rush.js`.
+    assert scenery(run).len() <= 4096
+}
+
+test "a whole run plays out the same everywhere" {
+    let run = Run.new(5)
+    let h: u32 = 0x811c9dc5
+    for t in 0..1200u32 {
+        if t < OPENING_TICKS || run.game.outcome != .Playing {
+            run.tell()
+        } else {
+            run.step(Input { move_by: Vec2 { x: 0.0, y: 0.0 }, dash: false })
+        }
+        if t % 20 == 0 { h = fold(fold(h, view(run.game)), scenery(run)) }
+    }
+    assert run.ending == ENDING_TICKS
+    assert h == 1380299303
+}

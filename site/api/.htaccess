@@ -1,0 +1,3 @@
+# The page calls start, submit and top, without the .php.
+RewriteEngine On
+RewriteRule ^(start|submit|top)$ $1.php [L]

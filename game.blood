@@ -1,0 +1,438 @@
+/// The rules of Blood Rush. A run is fixed by its seed and the input given at each tick.
+///
+/// Distances are in units of a hundredth of the vein's height; times are in ticks unless named.
+namespace rush
+
+pub const TICKS_PER_SECOND: u32 = 60
+pub const VEIN: Vec2 = Vec2 { x: 160.0, y: 100.0 }
+pub const PLAYER_RADIUS: f32 = 3.0
+pub const VIRUS_RADIUS: f32 = 2.5
+
+/// Last this long to win, unless the run is endless.
+pub const RUN_TICKS: u32 = 90 * TICKS_PER_SECOND
+/// This many viruses alive at once loses the run.
+pub const INFECTION_LIMIT: u64 = 40
+pub const STARTING_LIVES: u32 = 3
+
+priv const STARTING_VIRUSES: u64 = 4
+/// Viruses drift in together every this many beats.
+priv const BEATS_PER_WAVE: u32 = 2
+/// Waves start with one virus and gain another each time this long passes.
+priv const TICKS_PER_WAVE_GROWTH: u32 = 20 * TICKS_PER_SECOND
+/// A virus splits after this many beats, plus 0 to 3 more.
+priv const BEATS_TO_SPLIT: u32 = 7
+
+/// Once this much of the run has passed, one arrival in `ARMOURED_ODDS` is armoured.
+priv const ARMOURED_FROM: u32 = 20 * TICKS_PER_SECOND
+priv const ARMOURED_ODDS: u64 = 5
+/// Likewise for hunters.
+priv const HUNTERS_FROM: u32 = 35 * TICKS_PER_SECOND
+priv const HUNTER_ODDS: u64 = 7
+
+/// The boss comes this far into a run, and in an endless one again each time `BOSS_EVERY` passes.
+pub const BOSS_AT: u32 = 70 * TICKS_PER_SECOND
+pub const BOSS_EVERY: u32 = 60 * TICKS_PER_SECOND
+pub const BOSS_HEALTH: u32 = 8
+priv const BOSS_RADIUS: f32 = 8.0
+/// The boss lets out a virus each time this many beats pass.
+priv const BOSS_BEATS_TO_BIRTH: u32 = 4
+
+/// A combo that reaches a multiple of this sets off an antibody pulse.
+pub const PULSE_EVERY: u32 = 5
+/// How far a pulse reaches from the player.
+pub const PULSE_REACH: f32 = 30.0
+
+/// Heartbeats per minute with no infection, and how much a full infection adds.
+priv const RESTING_BPM: f32 = 70.0
+priv const FEVER_BPM: f32 = 70.0
+/// A dash this close to a beat, as a share of the gap between beats, is on the beat.
+priv const BEAT_WINDOW: f32 = 0.18
+
+/// Speeds are in units per tick.
+priv const MOVE_SPEED: f32 = 0.8
+priv const DASH_SPEED: f32 = 2.8
+priv const VIRUS_SPEED: f32 = 0.45
+/// Speeds of the hunter and the boss, as shares of `VIRUS_SPEED`.
+priv const HUNTER_PACE: f32 = 1.3
+priv const BOSS_PACE: f32 = 0.5
+
+priv const DASH_TICKS: u32 = 10
+priv const BEAT_DASH_TICKS: u32 = 15
+/// Extra reach of a dash made on the beat.
+priv const BEAT_DASH_REACH: f32 = 2.5
+/// Wait after a dash ends before the next.
+priv const DASH_REST_TICKS: u32 = 14
+/// Time after a hit when nothing can hurt you.
+priv const SAFE_TICKS: u32 = 90
+
+/// What a blow does to the boss. Anything else dies of either.
+priv const BLOW: u32 = 1
+priv const BEAT_BLOW: u32 = 2
+
+/// Earned by each kill and each blow to the boss, before the combo multiplies it.
+priv const KILL_SCORE: u64 = 10
+priv const BOSS_SCORE: u64 = 500
+/// The most a combo can multiply the score by.
+priv const TOP_MULTIPLIER: u32 = 10
+
+@derive(Copy, Eq, Show)
+pub struct Vec2 { pub x: f32, pub y: f32 }
+
+/// What the player is doing this tick.
+@derive(Copy, Eq, Show)
+pub struct Input {
+    /// Where to go; anything longer than 1 counts as 1.
+    pub move_by: Vec2
+    /// True only on the tick the dash is pressed.
+    pub dash: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Playing, Won, Wounded, Infected }
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    Common
+    /// Dies only to a dash on the beat, or a pulse.
+    Armoured
+    /// Quick, and comes straight for the player, but never splits.
+    Hunter
+    Boss
+}
+
+@derive(Copy, Eq, Show)
+pub struct Virus {
+    /// Tells it apart from every other virus of the run.
+    pub id: u32
+    pub kind: Kind
+    pub at: Vec2
+    pub health: u32
+    heading: Vec2
+    beats_to_split: u32
+    /// The last dash to strike it, as each dash strikes a virus once.
+    struck_by: u32
+}
+
+pub fn Virus.radius(v: Virus) -> f32 { if v.kind == .Boss { BOSS_RADIUS } else { VIRUS_RADIUS } }
+
+/// What the player has done over the run.
+@derive(Copy, Eq, Show)
+pub struct Tally {
+    /// Viruses killed, not counting bosses.
+    pub kills: u32
+    pub bosses: u32
+    pub best_combo: u32
+    pub dashes: u32
+    pub beat_dashes: u32
+    pub pulses: u32
+    /// Dashes that bounced off armour.
+    pub glances: u32
+}
+
+@derive(Copy, Eq, Show)
+pub struct Player {
+    pub at: Vec2
+    pub facing: Vec2
+    pub lives: u32
+    /// Ticks of dash left; 0 when not dashing.
+    pub dash_left: u32
+    /// Whether the current or last dash was on the beat.
+    pub on_beat: bool
+    pub safe_left: u32
+    rest_left: u32
+}
+
+@derive(Eq, Show)
+pub struct Game {
+    /// An endless run can't be won, only outlasted.
+    pub endless: bool
+    pub tick: u32
+    /// How far through the current heartbeat, from 0 to 1.
+    pub beat: f32
+    pub player: Player
+    pub viruses: Vec<Virus>
+    pub score: u64
+    /// On-beat dashes in a row that each killed something.
+    pub combo: u32
+    pub outcome: Outcome
+    pub tally: Tally
+    /// Where viruses died on this tick.
+    pub killed: Vec<Vec2>
+    /// Whether the current dash has already killed something.
+    dash_scored: bool
+    beats: u32
+    next_id: u32
+    rng: std.rand.Rng
+}
+
+pub fn Game.new(seed: u64) -> Game {
+    let game = Game {
+        endless: false
+        tick: 0
+        beat: 0.0
+        player: Player {
+            at: Vec2 { x: VEIN.x / 4.0, y: VEIN.y / 2.0 }
+            facing: Vec2 { x: 1.0, y: 0.0 }
+            lives: STARTING_LIVES
+            dash_left: 0
+            on_beat: false
+            safe_left: 0
+            rest_left: 0
+        }
+        viruses: []
+        score: 0
+        combo: 0
+        outcome: .Playing
+        tally: Tally { kills: 0, bosses: 0, best_combo: 0, dashes: 0, beat_dashes: 0, pulses: 0, glances: 0 }
+        killed: []
+        dash_scored: false
+        beats: 0
+        next_id: 0
+        rng: std.rand.seeded(seed)
+    }
+    for _ in 0..STARTING_VIRUSES { game.arrive(.Common) }
+    game
+}
+
+/// A run that goes on until it is lost.
+pub fn Game.endless(seed: u64) -> Game {
+    let game = Game.new(seed)
+    game.endless = true
+    game
+}
+
+/// How infected the body is, from 0 to 1.
+pub fn Game.infection(g: Game) -> f32 {
+    std.f32.min(g.viruses.len().to_f32() / INFECTION_LIMIT.to_f32(), 1.0)
+}
+
+pub fn Game.beats_per_minute(g: Game) -> f32 { RESTING_BPM + FEVER_BPM * g.infection() }
+
+/// Whether a dash pressed now would be on the beat.
+pub fn Game.is_on_beat(g: Game) -> bool { g.beat <= BEAT_WINDOW || g.beat >= 1.0 - BEAT_WINDOW }
+
+/// Moves the run on by one tick. Does nothing once the run is over.
+pub fn Game.step(mut g: Game, input: Input) {
+    if g.outcome != .Playing { return }
+    g.tick += 1
+    g.killed.clear()
+    g.beat += g.beats_per_minute() / (60 * TICKS_PER_SECOND).to_f32()
+    if g.beat >= 1.0 {
+        g.beat -= 1.0
+        g.pulse()
+    }
+    if g.is_boss_due() { g.arrive(.Boss) }
+    g.move_player(input)
+    g.move_viruses()
+    g.collide()
+    if g.player.lives == 0 {
+        g.outcome = .Wounded
+    } else if g.viruses.len() >= INFECTION_LIMIT {
+        g.outcome = .Infected
+    } else if !g.endless && g.tick >= RUN_TICKS {
+        g.outcome = .Won
+    }
+}
+
+priv fn Game.is_boss_due(g: Game) -> bool {
+    if !g.endless { return g.tick == BOSS_AT }
+    if g.tick % BOSS_EVERY != 0 { return false }
+    for v in g.viruses { if v.kind == .Boss { return false } }
+    true
+}
+
+/// One heartbeat: viruses pick a new heading, ripe ones split, and sometimes a wave arrives.
+priv fn Game.pulse(mut g: Game) {
+    g.beats += 1
+    for i in 0..g.viruses.len() {
+        let virus = g.viruses[i]
+        // Half towards the player and half at random, so they close in without marching in line.
+        let chase = direction(g.player.at.x - virus.at.x, g.player.at.y - virus.at.y)
+        if virus.kind == .Hunter {
+            g.viruses[i].heading = chase
+            continue
+        }
+        let stray = g.any_direction()
+        virus.heading = direction(chase.x + stray.x, chase.y + stray.y)
+        if virus.beats_to_split > 1 {
+            virus.beats_to_split -= 1
+        } else {
+            virus.beats_to_split = g.next_split(virus.kind)
+            let away = Vec2 { x: -virus.heading.x, y: -virus.heading.y }
+            g.add(.Common, virus.at, away)
+        }
+        g.viruses[i] = virus
+    }
+    if g.beats % BEATS_PER_WAVE == 0 {
+        for _ in 0..=g.tick / TICKS_PER_WAVE_GROWTH {
+            let kind = g.next_kind()
+            g.arrive(kind)
+        }
+    }
+}
+
+priv fn Game.next_kind(mut g: Game) -> Kind {
+    if g.tick >= HUNTERS_FROM && g.rng.below(HUNTER_ODDS) == 0 { return .Hunter }
+    if g.tick >= ARMOURED_FROM && g.rng.below(ARMOURED_ODDS) == 0 { return .Armoured }
+    .Common
+}
+
+/// A virus drifts in at the far end of the vein.
+priv fn Game.arrive(mut g: Game, kind: Kind) {
+    let radius = if kind == .Boss { BOSS_RADIUS } else { VIRUS_RADIUS }
+    let y = g.rng.range_f32(radius, VEIN.y - radius)
+    g.add(kind, Vec2 { x: VEIN.x - radius, y }, Vec2 { x: -1.0, y: 0.0 })
+}
+
+priv fn Game.add(mut g: Game, kind: Kind, at: Vec2, heading: Vec2) {
+    let beats_to_split = g.next_split(kind)
+    let health = if kind == .Boss { BOSS_HEALTH } else { 1 }
+    g.viruses.push(Virus { id: g.next_id, kind, at, health, heading, beats_to_split, struck_by: 0 })
+    g.next_id += 1
+}
+
+priv fn Game.next_split(mut g: Game, kind: Kind) -> u32 {
+    if kind == .Boss { BOSS_BEATS_TO_BIRTH } else { BEATS_TO_SPLIT + g.rng.below(4).to_u32() }
+}
+
+priv fn Game.any_direction(mut g: Game) -> Vec2 {
+    let x = g.rng.range_f32(-1.0, 1.0)
+    let y = g.rng.range_f32(-1.0, 1.0)
+    direction(x, y)
+}
+
+priv fn Game.move_player(mut g: Game, input: Input) {
+    let on_beat = g.is_on_beat()
+    let wish = input.move_by
+    let length = std.f32.sqrt(wish.x * wish.x + wish.y * wish.y)
+    if length > 0.0 && g.player.dash_left == 0 { g.player.facing = direction(wish.x, wish.y) }
+
+    if g.player.safe_left > 0 { g.player.safe_left -= 1 }
+    if g.player.dash_left > 0 {
+        g.player.dash_left -= 1
+        if g.player.dash_left == 0 { g.player.rest_left = DASH_REST_TICKS }
+    } else if g.player.rest_left > 0 {
+        g.player.rest_left -= 1
+    }
+    if input.dash && g.player.dash_left == 0 && g.player.rest_left == 0 {
+        g.player.dash_left = if on_beat { BEAT_DASH_TICKS } else { DASH_TICKS }
+        g.player.on_beat = on_beat
+        g.dash_scored = false
+        g.tally.dashes += 1
+        if on_beat { g.tally.beat_dashes += 1 }
+        if !on_beat { g.combo = 0 }
+    }
+
+    let speed = if g.player.dash_left > 0 { DASH_SPEED } else { MOVE_SPEED * std.f32.min(length, 1.0) }
+    g.player.at = drift(g.player.at, g.player.facing, speed, PLAYER_RADIUS)
+}
+
+/// Viruses lurch with the heartbeat: fastest on the beat, still just before the next.
+priv fn Game.move_viruses(mut g: Game) {
+    let speed = VIRUS_SPEED * 2.0 * (1.0 - g.beat)
+    for i in 0..g.viruses.len() {
+        let v = g.viruses[i]
+        let pace: f32 = match v.kind {
+            .Hunter => HUNTER_PACE
+            .Boss => BOSS_PACE
+            .Common | .Armoured => 1.0
+        }
+        g.viruses[i].at = drift(v.at, v.heading, speed * pace, v.radius())
+    }
+}
+
+priv fn Game.collide(mut g: Game) {
+    if g.player.dash_left > 0 {
+        g.strike()
+    } else if g.player.safe_left == 0 {
+        for v in g.viruses {
+            if within(v.at, g.player.at, PLAYER_RADIUS + v.radius()) {
+                g.player.lives -= 1
+                g.player.safe_left = SAFE_TICKS
+                g.combo = 0
+                break
+            }
+        }
+    }
+}
+
+/// The dash strikes whatever it touches, and a combo that gets far enough sets off a pulse.
+priv fn Game.strike(mut g: Game) {
+    let on_beat = g.player.on_beat
+    let reach = if on_beat { PLAYER_RADIUS + BEAT_DASH_REACH } else { PLAYER_RADIUS }
+    let landed = false
+    for i in 0..g.viruses.len() {
+        let v = g.viruses[i]
+        if v.struck_by == g.tally.dashes || !within(v.at, g.player.at, reach + v.radius()) { continue }
+        g.viruses[i].struck_by = g.tally.dashes
+        if v.kind == .Armoured && !on_beat {
+            g.tally.glances += 1
+        } else {
+            g.wound(i, if on_beat { BEAT_BLOW } else { BLOW })
+            landed = true
+        }
+    }
+    if !landed { return }
+    g.bury()
+    // The longer dash counts once, however many it kills.
+    if on_beat && !g.dash_scored {
+        g.combo += 1
+        g.tally.best_combo = std.num.max(g.tally.best_combo, g.combo)
+        if g.combo % PULSE_EVERY == 0 { g.pulse_antibodies() }
+    }
+    g.dash_scored = true
+}
+
+/// Kills everything close to the player, and wounds the boss. It adds nothing to the combo.
+priv fn Game.pulse_antibodies(mut g: Game) {
+    g.tally.pulses += 1
+    for i in 0..g.viruses.len() {
+        let v = g.viruses[i]
+        if within(v.at, g.player.at, PULSE_REACH + v.radius()) { g.wound(i, BEAT_BLOW) }
+    }
+    g.bury()
+}
+
+priv fn Game.multiplier(g: Game) -> u64 { std.num.min(g.combo + 1, TOP_MULTIPLIER).to_u64() }
+
+priv fn Game.wound(mut g: Game, i: u64, blow: u32) {
+    if g.viruses[i].kind == .Boss { g.score += KILL_SCORE * g.multiplier() }
+    g.viruses[i].health -= std.num.min(blow, g.viruses[i].health)
+}
+
+/// Takes away the dead and scores them.
+priv fn Game.bury(mut g: Game) {
+    for i in 0..g.viruses.len() {
+        let v = g.viruses[i]
+        if v.health > 0 { continue }
+        g.killed.push(v.at)
+        if v.kind == .Boss {
+            g.tally.bosses += 1
+            g.score += BOSS_SCORE
+        } else {
+            g.tally.kills += 1
+            g.score += KILL_SCORE * g.multiplier()
+        }
+    }
+    g.viruses.retain { v => v.health > 0 }
+}
+
+priv fn within(a: Vec2, b: Vec2, reach: f32) -> bool {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    dx * dx + dy * dy < reach * reach
+}
+
+/// The unit vector along `(x, y)`, or straight ahead if that has no direction.
+priv fn direction(x: f32, y: f32) -> Vec2 {
+    let length = std.f32.sqrt(x * x + y * y)
+    if length > 0.0 { Vec2 { x: x / length, y: y / length } } else { Vec2 { x: 1.0, y: 0.0 } }
+}
+
+/// `at` moved `speed` along `heading`, kept inside the vein's walls.
+priv fn drift(at: Vec2, heading: Vec2, speed: f32, radius: f32) -> Vec2 {
+    Vec2 {
+        x: std.f32.clamp(at.x + heading.x * speed, radius, VEIN.x - radius)
+        y: std.f32.clamp(at.y + heading.y * speed, radius, VEIN.y - radius)
+    }
+}

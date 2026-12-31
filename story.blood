@@ -1,0 +1,157 @@
+/// What happens around a game: a syringe injects the player before it, and afterwards the blood is
+/// either corrupted or cleansed.
+namespace rush
+
+/// How long the opening and the ending take, in ticks. A page may tell them faster.
+priv const OPENING_TICKS: u32 = 180
+priv const ENDING_TICKS: u32 = 270
+/// Ticks for a dying heart to stop.
+priv const HEART_STOPS: u32 = 200
+/// Units the corruption spreads from each virus per tick.
+priv const SPREAD: f32 = 0.5
+/// When the last viruses begin to dissolve after a win, and how long until all have.
+priv const DISSOLVE_FROM: u32 = 20
+priv const DISSOLVE_TICKS: u32 = 150
+
+/// The way the needle points, through the wall above to where the player starts.
+priv const AXIS: Vec2 = Vec2 { x: 0.35, y: 0.93675 }
+/// How far short of the player's start the needle stops.
+priv const NEEDLE_GAP: f32 = 24.0
+/// From the needle's tip back to the middle of the syringe's barrel.
+priv const TO_BARREL: f32 = 68.0
+
+/// A game together with its scenery and the story around it.
+@derive(Eq, Show)
+pub struct Run { pub game: Game, pub scene: Scene, opening: u32, ending: u32 }
+
+pub fn Run.new(seed: u64) -> Run {
+    Run { game: Game.new(seed), scene: Scene.new(seed), opening: 0, ending: 0 }
+}
+
+pub fn Run.endless(seed: u64) -> Run {
+    Run { game: Game.endless(seed), scene: Scene.new(seed), opening: 0, ending: 0 }
+}
+
+/// Moves the run on by one tick, ending any opening. Does nothing once it is over.
+pub fn Run.step(mut r: Run, input: Input) {
+    if r.game.outcome != .Playing { return }
+    r.opening = OPENING_TICKS
+    r.game.step(input)
+    follow(mut r.scene, r.game)
+}
+
+/// Tells the next tick of the story, before the game's first tick or after its last. Never changes
+/// the game.
+pub fn Run.tell(mut r: Run) {
+    if r.game.outcome != .Playing {
+        r.ending = std.num.min(r.ending + 1, ENDING_TICKS)
+        if r.game.outcome == .Won { r.cleanse() } else { r.corrupt() }
+    } else if r.opening < OPENING_TICKS {
+        r.inject()
+    }
+}
+
+priv fn Run.inject(mut r: Run) {
+    let before = tip(r.opening).y
+    r.opening += 1
+    let now = tip(r.opening)
+    keep_beating(mut r.scene, 60.0)
+    let rest = 1.0 - r.scene.beat
+    drift_on(mut r.scene, CREEP + SURGE * 0.5 * rest * rest * rest, arrival(r.opening), 0.3)
+
+    let wound = Vec2 { x: now.x - AXIS.x * now.y / AXIS.y, y: 0.0 }
+    if before < 0.0 && now.y >= 0.0 { burst(mut r.scene, wound, AXIS, .Blood, 16) }
+    if before >= 0.0 && now.y < 0.0 { burst(mut r.scene, wound, AXIS, .Blood, 10) }
+    let u = through(r.opening)
+    if u > 0.44 && u < 0.62 {
+        jet(mut r.scene, now, AXIS, .Serum)
+        if r.opening % 4 == 0 { shed(mut r.scene, now, false, 1) }
+    }
+}
+
+/// The infection spreads from every virus until no cell is left healthy and the heart stops.
+priv fn Run.corrupt(mut r: Run) {
+    if r.ending == 1 {
+        for i in 0..r.scene.cells.len() {
+            r.scene.cells[i].reach = nearest(r.scene.cells[i].at, r.game.viruses)
+        }
+    }
+    let left = 1.0 - std.f32.min(r.ending.to_f32() / HEART_STOPS.to_f32(), 1.0)
+    keep_beating(mut r.scene, 110.0 * left)
+    let rest = 1.0 - r.scene.beat
+    drift_on(mut r.scene, (CREEP + SURGE * rest * rest * rest) * left, r.game.player.at, 0.0)
+    let spread = r.ending.to_f32() * SPREAD
+    for i in 0..r.scene.cells.len() {
+        if r.scene.cells[i].reach < spread {
+            r.scene.cells[i].sick = std.f32.min(r.scene.cells[i].sick + 0.025, 1.0)
+        }
+    }
+}
+
+/// The last viruses dissolve one by one, and the heart settles.
+priv fn Run.cleanse(mut r: Run) {
+    keep_beating(mut r.scene, 62.0)
+    let rest = 1.0 - r.scene.beat
+    drift_on(mut r.scene, CREEP + SURGE * rest * rest * rest, r.game.player.at, 0.05)
+    let count = r.game.viruses.len()
+    for i in dissolved(r.ending - 1, count)..dissolved(r.ending, count) {
+        let at = r.game.viruses[i].at
+        burst(mut r.scene, at, Vec2 { x: 0.0, y: 0.0 }, .Ichor, 7)
+        shed(mut r.scene, at, true, 4)
+    }
+}
+
+priv fn keep_beating(mut s: Scene, beats_per_minute: f32) {
+    s.beat += beats_per_minute / 3600.0
+    if s.beat >= 1.0 { s.beat -= 1.0 }
+}
+
+/// How many of `count` viruses have dissolved this long after a win.
+priv fn dissolved(ending: u32, count: u64) -> u64 {
+    if ending < DISSOLVE_FROM { return 0 }
+    std.num.min((ending - DISSOLVE_FROM).to_u64() * count / DISSOLVE_TICKS.to_u64(), count)
+}
+
+priv fn nearest(at: Vec2, viruses: Vec<Virus>) -> f32 {
+    let best: f32 = 1000000.0
+    for v in viruses {
+        let x = v.at.x - at.x
+        let y = v.at.y - at.y
+        best = std.f32.min(best, x * x + y * y)
+    }
+    std.f32.sqrt(best)
+}
+
+/// How far through the opening, from 0 to 1.
+priv fn through(opening: u32) -> f32 { opening.to_f32() / OPENING_TICKS.to_f32() }
+
+/// Eases from 0 at `from` to 1 at `to`.
+priv fn ease(from: f32, to: f32, u: f32) -> f32 {
+    let t = std.f32.clamp((u - from) / (to - from), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// A point on the needle's line, this far before the player's start.
+priv fn before_start(distance: f32) -> Vec2 {
+    Vec2 { x: VEIN.x / 4.0 - AXIS.x * distance, y: VEIN.y / 2.0 - AXIS.y * distance }
+}
+
+/// Where the needle's tip is: it slides in, waits, and pulls out.
+priv fn tip(opening: u32) -> Vec2 {
+    let u = through(opening)
+    before_start(NEEDLE_GAP + 45.0 * (1.0 - ease(0.0, 0.3, u)) + 110.0 * ease(0.66, 0.97, u))
+}
+
+/// How far the plunger is pressed, from 0 to 1.
+priv fn plunger(opening: u32) -> f32 { ease(0.32, 0.56, through(opening)) }
+
+/// Where the player is: waiting in the barrel, then shot down the needle and slowing to its start.
+priv fn arrival(opening: u32) -> Vec2 {
+    let u = through(opening)
+    if u < 0.48 {
+        let sent = ease(0.34, 0.48, u)
+        return before_start(NEEDLE_GAP + 45.0 * (1.0 - ease(0.0, 0.3, u)) + TO_BARREL * (1.0 - sent * sent))
+    }
+    let left = 1.0 - std.f32.min((u - 0.48) / 0.34, 1.0)
+    before_start(NEEDLE_GAP * left * left * left)
+}

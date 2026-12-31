@@ -1,0 +1,217 @@
+/// The living scenery: red cells carried by the pulse, and what every dash and hit throws out. It
+/// reacts to the game but never affects it, and draws its random numbers from a stream of its own.
+namespace rush
+
+/// Enough to fill the vein well past both ends of the area of play, for wide screens.
+priv const RED_CELLS: u64 = 290
+priv const OFFSTAGE: f32 = 75.0
+priv const MOST_DROPS: u64 = 240
+priv const MOST_ANTIBODIES: u64 = 80
+
+/// Blood creeps between beats and surges on them. Units per tick, mid-vein.
+priv const CREEP: f32 = 0.08
+priv const SURGE: f32 = 0.6
+
+@derive(Copy, Eq, Show)
+priv struct RedCell {
+    at: Vec2
+    vel: Vec2
+    tumble: f32
+    spin: f32
+    size: f32
+    /// From 0 when healthy to 1 when corrupted.
+    sick: f32
+    /// In a lost run, how far the corruption must spread to reach this cell.
+    reach: f32
+}
+
+@derive(Copy, Eq, Show)
+priv enum Fluid { Blood, Ichor, Serum, GoldSerum }
+
+@derive(Copy, Eq, Show)
+priv struct Drop {
+    at: Vec2
+    vel: Vec2
+    /// From 1 when new to 0 when gone.
+    life: f32
+    fade: f32
+    size: f32
+    fluid: Fluid
+}
+
+@derive(Copy, Eq, Show)
+priv struct Antibody { at: Vec2, vel: Vec2, angle: f32, spin: f32, life: f32, fade: f32, gold: bool }
+
+@derive(Eq, Show)
+pub struct Scene {
+    cells: Vec<RedCell>
+    drops: Vec<Drop>
+    antibodies: Vec<Antibody>
+    /// The game's heartbeat, which the scenery carries on before and after it.
+    beat: f32
+    rng: std.rand.Rng
+}
+
+pub fn Scene.new(seed: u64) -> Scene {
+    let scene = Scene { cells: [], drops: [], antibodies: [], beat: 0.0, rng: std.rand.seeded(seed ^ 0x5ce_ce11) }
+    for _ in 0..RED_CELLS {
+        let x = scene.rng.range_f32(-OFFSTAGE, VEIN.x + OFFSTAGE)
+        let cell = red_cell(mut scene, x)
+        scene.cells.push(cell)
+    }
+    scene
+}
+
+priv fn red_cell(mut s: Scene, x: f32) -> RedCell {
+    RedCell {
+        at: Vec2 { x, y: s.rng.range_f32(0.0, VEIN.y) }
+        vel: Vec2 { x: 0.0, y: 0.0 }
+        tumble: s.rng.range_f32(0.0, 100.0)
+        spin: s.rng.range_f32(0.004, 0.02)
+        size: s.rng.range_f32(2.1, 2.9)
+        sick: 0.0
+        reach: 0.0
+    }
+}
+
+/// One tick of play.
+priv fn follow(mut s: Scene, g: Game) {
+    s.beat = g.beat
+    let rest = 1.0 - g.beat
+    let p = g.player
+    drift_on(mut s, CREEP + SURGE * rest * rest * rest, p.at, if p.dash_left > 0 { 0.5 } else { 0.1 })
+
+    if p.dash_left > 0 {
+        let back = Vec2 { x: -p.facing.x, y: -p.facing.y }
+        let rear = Vec2 { x: p.at.x + back.x * PLAYER_RADIUS, y: p.at.y + back.y * PLAYER_RADIUS }
+        jet(mut s, rear, back, if p.on_beat { .GoldSerum } else { .Serum })
+        if p.dash_left % (if p.on_beat { 2 } else { 3 }) == 0 { shed(mut s, rear, p.on_beat, 1) }
+    }
+    for at in g.killed {
+        burst(mut s, at, p.facing, .Ichor, 16)
+        burst(mut s, at, p.facing, .Blood, 7)
+        shed(mut s, at, p.on_beat, if p.on_beat { 8 } else { 4 })
+    }
+    // A bite tears the membrane, and a fresh dose of antibodies pours out to seal it.
+    if p.safe_left == SAFE_TICKS {
+        let still = Vec2 { x: 0.0, y: 0.0 }
+        burst(mut s, p.at, still, .Blood, 24)
+        burst(mut s, p.at, still, .Ichor, 10)
+        shed(mut s, p.at, false, 8)
+    }
+}
+
+/// Moves everything by one tick. `push` is the pulse's strength; red cells are shoved away from
+/// `parting`.
+priv fn drift_on(mut s: Scene, push: f32, parting: Vec2, shove: f32) {
+    move_cells(mut s, push, parting, shove)
+    move_drops(mut s, push)
+    for i in 0..s.antibodies.len() {
+        let a = s.antibodies[i]
+        a.vel.x += (flow(a.at.y, push) - a.vel.x) * 0.06
+        a.vel.y -= a.vel.y * 0.06
+        a.at.x += a.vel.x
+        a.at.y += a.vel.y
+        a.angle += a.spin
+        a.life -= a.fade
+        s.antibodies[i] = a
+    }
+    s.antibodies.retain { a => a.life > 0.0 }
+}
+
+/// Flow at height `y`: fastest mid-vein and slow along the walls, as in a real vessel.
+priv fn flow(y: f32, push: f32) -> f32 {
+    let off = (y - VEIN.y / 2.0) / (VEIN.y / 2.0)
+    -push * std.f32.max(1.0 - 0.8 * off * off, 0.1)
+}
+
+priv fn move_cells(mut s: Scene, push: f32, parting: Vec2, shove: f32) {
+    let near: f32 = PLAYER_RADIUS + 5.0
+    for i in 0..s.cells.len() {
+        let cell = s.cells[i]
+        cell.vel.x += (flow(cell.at.y, push) - cell.vel.x) * 0.08
+        cell.vel.y -= cell.vel.y * 0.04
+        // Corrupted cells sink.
+        cell.vel.y += cell.sick * 0.012
+        if within(cell.at, parting, near) {
+            let away = direction(cell.at.x - parting.x, cell.at.y - parting.y)
+            cell.vel.x += away.x * shove
+            cell.vel.y += away.y * shove
+            cell.tumble += shove * 0.2
+        }
+        cell.at.x += cell.vel.x
+        cell.at.y = std.f32.clamp(cell.at.y + cell.vel.y, 0.0, VEIN.y)
+        cell.tumble += cell.spin * (1.0 + push * 2.0)
+        if cell.at.x < -OFFSTAGE {
+            let sick = cell.sick
+            cell = red_cell(mut s, VEIN.x + OFFSTAGE)
+            cell.sick = sick
+        }
+        s.cells[i] = cell
+    }
+}
+
+priv fn move_drops(mut s: Scene, push: f32) {
+    for i in 0..s.drops.len() {
+        let drop = s.drops[i]
+        drop.vel.x += (flow(drop.at.y, push) - drop.vel.x) * 0.07
+        drop.vel.y -= drop.vel.y * 0.07
+        drop.at.x += drop.vel.x
+        drop.at.y += drop.vel.y
+        drop.life -= drop.fade
+        s.drops[i] = drop
+    }
+    s.drops.retain { d => d.life > 0.0 }
+}
+
+/// Droplets thrown from `at`, mostly along `heading`.
+priv fn burst(mut s: Scene, at: Vec2, heading: Vec2, fluid: Fluid, count: u64) {
+    for _ in 0..count {
+        if s.drops.len() >= MOST_DROPS { return }
+        let x = s.rng.range_f32(-1.0, 1.0)
+        let y = s.rng.range_f32(-1.0, 1.0)
+        let speed = s.rng.range_f32(0.3, 1.5)
+        s.drops.push(Drop {
+            at
+            vel: Vec2 { x: (x + heading.x * 0.8) * speed, y: (y + heading.y * 0.8) * speed }
+            life: 1.0
+            fade: s.rng.range_f32(0.012, 0.028)
+            size: s.rng.range_f32(0.9, 2.4)
+            fluid
+        })
+    }
+}
+
+/// One tick of a narrow, fast-fading stream along `heading`.
+priv fn jet(mut s: Scene, at: Vec2, heading: Vec2, fluid: Fluid) {
+    for _ in 0..3 {
+        if s.drops.len() >= MOST_DROPS { return }
+        let x = s.rng.range_f32(-0.3, 0.3)
+        let y = s.rng.range_f32(-0.3, 0.3)
+        let speed = s.rng.range_f32(0.4, 1.3)
+        s.drops.push(Drop {
+            at: Vec2 { x: at.x + x * 4.0, y: at.y + y * 4.0 }
+            vel: Vec2 { x: (x + heading.x) * speed, y: (y + heading.y) * speed }
+            life: 1.0
+            fade: s.rng.range_f32(0.03, 0.06)
+            size: s.rng.range_f32(0.8, 1.9)
+            fluid
+        })
+    }
+}
+
+/// Lets go of antibodies, which tumble off in every direction.
+priv fn shed(mut s: Scene, at: Vec2, gold: bool, count: u64) {
+    for _ in 0..count {
+        if s.antibodies.len() >= MOST_ANTIBODIES { return }
+        s.antibodies.push(Antibody {
+            at
+            vel: Vec2 { x: s.rng.range_f32(-0.5, 0.5), y: s.rng.range_f32(-0.5, 0.5) }
+            angle: s.rng.range_f32(0.0, 6.28)
+            spin: s.rng.range_f32(-0.08, 0.08)
+            life: 1.0
+            fade: s.rng.range_f32(0.01, 0.022)
+            gold
+        })
+    }
+}

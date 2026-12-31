@@ -1,0 +1,175 @@
+/// The functions the web page calls. The page holds a game only as a handle.
+namespace rush
+
+/// Numbers in a view before the viruses, which follow as x, y, kind, id. `site/rush.js` reads them
+/// in this order.
+priv const VIEW_HEADER: u64 = 24
+priv const NUMBERS_PER_VIRUS: u64 = 4
+
+/// Starts a run: an endless one unless `endless` is 0.
+@export("rush_new")
+pub fn web_new(seed: u32, endless: u32) -> u64 {
+    let run = if endless != 0 { Run.endless(seed.to_u64()) } else { Run.new(seed.to_u64()) }
+    std.hot.box_new<Run>(run)
+}
+
+/// Moves the run on by one tick. Returns 0 if the handle isn't a game.
+@export("rush_step")
+pub fn web_step(handle: u64, x: f32, y: f32, dash: u32) -> u32 {
+    let input = Input { move_by: Vec2 { x, y }, dash: dash != 0 }
+    let done = std.hot.try_with_box_mut<Run, bool>(handle, { mut r =>
+        r.step(input)
+        true
+    })
+    if done ?? false { 1 } else { 0 }
+}
+
+/// Tells the next tick of the story around the game: the opening before its first step, or the
+/// ending after its last. Returns 0 if the handle isn't a game.
+@export("rush_story")
+pub fn web_story(handle: u64) -> u32 {
+    let done = std.hot.try_with_box_mut<Run, bool>(handle, { mut r =>
+        r.tell()
+        true
+    })
+    if done ?? false { 1 } else { 0 }
+}
+
+/// Writes what the page draws into `out` and returns how many numbers that was: 0 if the handle
+/// isn't a game or `out` is too short.
+@export("rush_view")
+pub fn web_view(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(numbers) = std.hot.try_with_box<Run, Vec<f32>>(handle, { r => view(r.game) }) else { return 0 }
+    copy_out(numbers, mut out)
+}
+
+/// As `rush_view`, for the story and scenery: see `scenery` for the order.
+@export("rush_scene")
+pub fn web_scene(handle: u64, mut out: [f32]) -> u32 {
+    let .Some(numbers) = std.hot.try_with_box<Run, Vec<f32>>(handle, { r => scenery(r) }) else { return 0 }
+    copy_out(numbers, mut out)
+}
+
+priv fn copy_out(numbers: Vec<f32>, mut out: [f32]) -> u32 {
+    if out.len() < numbers.len() { return 0 }
+    for i in 0..numbers.len() { out[i] = numbers[i] }
+    numbers.len().to_u32()
+}
+
+@export("rush_free")
+pub fn web_free(handle: u64) { let _ = std.hot.try_box_drop<Run>(handle) }
+
+/// A WebAssembly build keeps only what its entry function reaches, so this calls every export.
+@export("rush_root")
+pub fn web_root() -> u8 {
+    let out: [f32; 1] = [0.0f32]
+    let handle = web_new(0, 0)
+    let _ = web_step(handle, 0.0, 0.0, 0)
+    let _ = web_story(handle)
+    let _ = web_view(handle, mut out)
+    let _ = web_scene(handle, mut out)
+    web_free(handle)
+    0
+}
+
+priv fn view(g: Game) -> Vec<f32> {
+    let outcome: f32 = match g.outcome {
+        .Playing => 0.0
+        .Won => 1.0
+        .Wounded => 2.0
+        .Infected => 3.0
+    }
+    let boss_health: u32 = 0
+    for v in g.viruses { if v.kind == .Boss { boss_health = v.health } }
+    let numbers: Vec<f32> = [
+        outcome,
+        g.tick.to_f32(),
+        g.beat,
+        if g.is_on_beat() { 1.0 } else { 0.0 },
+        g.infection(),
+        g.score.to_f32(),
+        g.combo.to_f32(),
+        g.player.lives.to_f32(),
+        g.player.at.x,
+        g.player.at.y,
+        g.player.facing.x,
+        g.player.facing.y,
+        g.player.dash_left.to_f32(),
+        if g.player.on_beat { 1.0 } else { 0.0 },
+        g.player.safe_left.to_f32(),
+        g.viruses.len().to_f32(),
+        g.tally.kills.to_f32(),
+        g.tally.bosses.to_f32(),
+        g.tally.best_combo.to_f32(),
+        g.tally.dashes.to_f32(),
+        g.tally.beat_dashes.to_f32(),
+        g.tally.pulses.to_f32(),
+        g.tally.glances.to_f32(),
+        boss_health.to_f32(),
+    ]
+    for v in g.viruses {
+        let kind: f32 = match v.kind {
+            .Common => 0.0
+            .Armoured => 1.0
+            .Hunter => 2.0
+            .Boss => 3.0
+        }
+        numbers.push(v.at.x)
+        numbers.push(v.at.y)
+        numbers.push(kind)
+        numbers.push(v.id.to_f32())
+    }
+    numbers
+}
+
+/// A header, then the red cells, droplets and antibodies it counts.
+priv fn scenery(r: Run) -> Vec<f32> {
+    let s = r.scene
+    let needle = tip(r.opening)
+    let player = arrival(r.opening)
+    let gone: u64 = if r.game.outcome == .Won { dissolved(r.ending, r.game.viruses.len()) } else { 0 }
+    let numbers: Vec<f32> = [
+        s.cells.len().to_f32(),
+        s.drops.len().to_f32(),
+        s.antibodies.len().to_f32(),
+        through(r.opening),
+        r.ending.to_f32() / ENDING_TICKS.to_f32(),
+        s.beat,
+        needle.x,
+        needle.y,
+        plunger(r.opening),
+        player.x,
+        player.y,
+        gone.to_f32(),
+    ]
+    for c in s.cells {
+        numbers.push(c.at.x)
+        numbers.push(c.at.y)
+        numbers.push(c.tumble)
+        numbers.push(c.size)
+        numbers.push(c.sick)
+    }
+    for d in s.drops {
+        let fluid: f32 = match d.fluid {
+            .Blood => 0.0
+            .Ichor => 1.0
+            .Serum => 2.0
+            .GoldSerum => 3.0
+        }
+        numbers.push(d.at.x)
+        numbers.push(d.at.y)
+        numbers.push(d.vel.x)
+        numbers.push(d.vel.y)
+        numbers.push(d.life)
+        numbers.push(d.size)
+        numbers.push(fluid)
+    }
+    for a in s.antibodies {
+        numbers.push(a.at.x)
+        numbers.push(a.at.y)
+        numbers.push(a.angle)
+        numbers.push(a.life)
+        numbers.push(if a.gold { 1.0 } else { 0.0 })
+    }
+    numbers
+}
