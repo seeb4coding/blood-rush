@@ -1,5 +1,7 @@
 # Blood Rush: Survive the Infection
 
+[![Built with Blood](https://img.shields.io/badge/Built_with-Blood-DC143C?style=for-the-badge)](https://github.com/anomalyco/blood)
+
 ![Blood Rush](site/cover.jpg)
 
 A free browser game where you play an antivirus cell inside an infected vein. Dash through viruses before they split, and dash on the heartbeat to hit harder.
