@@ -97,3 +97,7 @@ The live game runs at [seeb4coding.in/game/blood](https://seeb4coding.in/game/bl
 ## Credits
 
 Created by **[Nandhakumar](https://github.com/Nandha21028)** and **Sweetan**. Powered by [SeeB4Coding](https://seeb4coding.in/).
+
+## License
+
+[MIT](LICENSE). The fonts in `site/fonts/` (Exo 2 and Instrument Sans) keep their own license, the SIL Open Font License.
