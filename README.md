@@ -1,6 +1,15 @@
 # Blood Rush: Survive the Infection
 
 [![Built with Blood](https://img.shields.io/badge/Built_with-Blood-DC143C?style=for-the-badge)](https://github.com/anomalyco/blood)
+[![Play now](https://img.shields.io/badge/Play-Now-F5A623?style=for-the-badge)](https://seeb4coding.in/game/blood/)
+[![Build status](https://img.shields.io/github/actions/workflow/status/seeb4coding/blood-rush/build.yml?branch=main&style=for-the-badge)](https://github.com/seeb4coding/blood-rush/actions/workflows/build.yml)
+[![MIT license](https://img.shields.io/badge/License-MIT-2EA44F?style=for-the-badge)](LICENSE)
+
+![WebAssembly](https://img.shields.io/badge/WebAssembly-654FF0?style=for-the-badge&logo=webassembly&logoColor=white)
+![WebGL2](https://img.shields.io/badge/WebGL2-990000?style=for-the-badge&logo=webgl&logoColor=white)
+![JavaScript](https://img.shields.io/badge/JavaScript-F7DF1E?style=for-the-badge&logo=javascript&logoColor=black)
+![PHP](https://img.shields.io/badge/PHP-777BB4?style=for-the-badge&logo=php&logoColor=white)
+![SQLite](https://img.shields.io/badge/SQLite-003B57?style=for-the-badge&logo=sqlite&logoColor=white)
 
 ![Blood Rush](site/cover.jpg)
 
