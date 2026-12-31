@@ -1,4 +1,4 @@
-name: Build and publish
+name: Build and test
 
 on:
   push:
@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: pages-${{ github.ref }}
+  group: build-${{ github.ref }}
 
 env:
   BLOOD_VERSION: "0.0.26"
@@ -50,21 +50,3 @@ jobs:
       - run: node tests/web.test.mjs
       - run: node tests/replay.test.mjs
       - run: node tests/api.test.mjs
-
-      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
-        with:
-          path: site
-
-  publish:
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-24.04
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deploy.outputs.page_url }}
-    steps:
-      - id: deploy
-        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

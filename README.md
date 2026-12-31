@@ -80,7 +80,7 @@ Upload the built `site` folder to an Apache host with PHP, `pdo_sqlite`, `mod_re
 
 By default the score database is created in `site/api/private/`, which `.htaccess` blocks from the web. Where your host allows it, set the `RUSH_DB` environment variable to a path outside the web root instead.
 
-The workflow in `.github/workflows/pages.yml` builds, tests and publishes the game to GitHub Pages. Pages can't run PHP, so the Top 10 doesn't work there.
+The live game runs at [seeb4coding.in/game/blood](https://seeb4coding.in/game/blood/). GitHub Pages can't run PHP, so it isn't used. The workflow in `.github/workflows/build.yml` only builds and tests the game on each push to `main` and on pull requests.
 
 ## Project layout
 
