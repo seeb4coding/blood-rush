@@ -6,6 +6,8 @@ A free browser game where you play an antivirus cell inside an infected vein. Da
 
 **[▶ Play it now](https://seeb4coding.in/game/blood/)** – no download, no account, on computers and phones.
 
+**Built with the [Blood](https://github.com/anomalyco/blood) programming language.** The game's rules, scenery and story are written in Blood and run in the browser as WebAssembly. See more projects at [Built with Blood](https://buildwithblood.com/).
+
 ## How to play
 
 | Action | Keyboard and mouse | Touch |
@@ -36,7 +38,7 @@ A free browser game where you play an antivirus cell inside an infected vein. Da
 
 ## How it's built
 
-- **Game rules:** written in [Blood](https://github.com/anomalyco/blood) and compiled to WebAssembly. A run is fixed by its seed and inputs.
+- **Game logic:** the rules, scenery and story are written in [Blood](https://github.com/anomalyco/blood) 0.0.26 and compiled to WebAssembly. A run is fixed by its seed and inputs.
 - **Graphics:** WebGL2, with the game scene computed in shaders.
 - **Sound:** synthesized in the browser, with no audio files.
 - **Page:** plain JavaScript, HTML and CSS, with no framework.
